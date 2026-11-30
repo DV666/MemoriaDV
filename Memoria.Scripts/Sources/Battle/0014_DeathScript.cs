@@ -46,16 +46,18 @@ namespace Memoria.Scripts.TranceSeek
                     btl2d.Btl2dReqSymbolMessage(_v.Target.Data, "[00FF00]", localizedMessage, HUDMessage.MessageStyle.DAMAGE, 5);
                     btl_stat.MakeStatusesPermanent(_v.Target, BattleStatus.Zombie, true);
                 }
-                return;
             }
-            if (!TranceSeekAPI.CheckDeathOnZombie(_v))
+            else if (!TranceSeekAPI.CheckDeathOnZombie(_v))
             {
-                TranceSeekAPI.MagicAccuracy(_v);
-                _v.Target.PenaltyShellHitRate();
-                _v.PenaltyCommandDividedHitRate();
-                if (TranceSeekAPI.TryMagicHit(_v) || _v.Command.HitRate == 255)
+                if (!TranceSeekAPI.CheckDeathImmunity(_v))
                 {
-                    TranceSeekAPI.TryAlterCommandStatuses(_v);
+                    TranceSeekAPI.MagicAccuracy(_v);
+                    _v.Target.PenaltyShellHitRate();
+                    _v.PenaltyCommandDividedHitRate();
+                    if (TranceSeekAPI.TryMagicHit(_v) || _v.Command.HitRate == 255)
+                    {
+                        TranceSeekAPI.TryAlterCommandStatuses(_v);
+                    }
                 }
             }
         }

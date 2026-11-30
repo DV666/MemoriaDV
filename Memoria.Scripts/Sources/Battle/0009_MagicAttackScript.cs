@@ -100,7 +100,7 @@ namespace Memoria.Scripts.TranceSeek
             TranceSeekAPI.PenaltyCommandDividedAttack(_v);
             TranceSeekAPI.BonusElement(_v);
 
-            if (!TranceSeekAPI.CanAttackMagic(_v))
+            if (!TranceSeekAPI.CanAttackMagic(_v, true))
                 return 0;
 
             if (_v.Target.IsUnderAnyStatus(BattleStatus.Reflect) && !_v.Command.IsReflectNull)

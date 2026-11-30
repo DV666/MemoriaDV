@@ -597,6 +597,7 @@ namespace Memoria.Scripts.TranceSeek
 
                     // Pad 1 - Unused (2)
                     // 1 -> ImmuneDeath (for some Elite monsters like Tonberries and Mover)
+                    // 2 -> ImmuneDirectHP (immune to Maelstrom)
 
                     if (monParam.Pad1 > 0)
                     {

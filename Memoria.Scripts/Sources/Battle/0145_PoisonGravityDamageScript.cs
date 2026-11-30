@@ -24,10 +24,7 @@ namespace Memoria.Scripts.TranceSeek
         {
             _v.SetCommandAttack();
             TranceSeekAPI.PenaltyCommandDividedAttack(_v);
-            if (_v.Target.IsUnderStatus(BattleStatus.Shell))
-                _v.Context.DamageModifierCount -= 2;
-            if (_v.Target.HasCategory(EnemyCategory.Stone) && !_v.Target.IsUnderAnyStatus(BattleStatus.EasyKill))
-                _v.Context.DamageModifierCount++;
+            TranceSeekAPI.PenaltyShellAttack(_v);
             TranceSeekAPI.BonusElement(_v);
             var Target_TSVar = _v.TargetState();
             if (TranceSeekAPI.CanAttackMagic(_v))

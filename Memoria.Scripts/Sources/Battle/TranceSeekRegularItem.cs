@@ -874,7 +874,9 @@ namespace Memoria.Scripts.TranceSeek
 
         public static void SoulMechanic(BattleUnit mob, BattleUnit caster, Boolean KillDone = false)
         {
-            if (mob.IsPlayer || SoulTriggered)
+            int CasterSoulRingBonus = BonusSoulRing(caster.Accessory);
+
+            if (mob.IsPlayer || CasterSoulRingBonus == 0 || SoulTriggered)
                 return;
 
             Boolean GetKilled = mob.HpDamage > mob.CurrentHp || KillDone;
@@ -885,7 +887,7 @@ namespace Memoria.Scripts.TranceSeek
                 if (Caster_TSVar.SoulCurrentMonster != mob.Data.dms_geo_id)
                 {
                     Caster_TSVar.SoulCurrentMonster = mob.Data.dms_geo_id;
-                    Caster_TSVar.SoulChance = BonusSoulRing(caster.Accessory);
+                    Caster_TSVar.SoulChance = CasterSoulRingBonus;
                 }
 
                 if ((mob.InTrance || (GameRandom.Next16() % 100) < SoulChance))
@@ -976,7 +978,7 @@ namespace Memoria.Scripts.TranceSeek
                             break;
                     }
 
-                    Caster_TSVar.SoulChance = BonusSoulRing(caster.Accessory);
+                    Caster_TSVar.SoulChance = CasterSoulRingBonus;
                     int StealItemId = (int)battleEnemy.Data.bonus_item[0];
                     int SPSId = StealItemId >= 3000 && StealItemId <= 3999 ? 18 : 19;
 
@@ -991,7 +993,7 @@ namespace Memoria.Scripts.TranceSeek
                 }
                 else
                 {
-                    Caster_TSVar.SoulChance += BonusSoulRing(caster.Accessory);
+                    Caster_TSVar.SoulChance += CasterSoulRingBonus;
                 }
             }
         }

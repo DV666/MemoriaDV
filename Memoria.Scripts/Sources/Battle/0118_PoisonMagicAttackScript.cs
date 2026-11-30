@@ -26,8 +26,6 @@ namespace Memoria.Scripts.TranceSeek
             TranceSeekAPI.BonusElement(_v);
             if (TranceSeekAPI.CanAttackMagic(_v))
             {
-                if (_v.Target.HasCategory(EnemyCategory.Humanoid) && !_v.Target.IsPlayer)
-                    _v.Context.DamageModifierCount += 2;
                 if (_v.Target.IsZombie)
                     _v.Target.Flags |= CalcFlag.HpRecovery;
                 if (_v.Caster.HasSupportAbilityByIndex(TranceSeekSupportAbility.Archmage))
@@ -46,7 +44,7 @@ namespace Memoria.Scripts.TranceSeek
             TranceSeekAPI.PenaltyCommandDividedAttack(_v);
             TranceSeekAPI.BonusElement(_v);
 
-            if (!TranceSeekAPI.CanAttackMagic(_v))
+            if (!TranceSeekAPI.CanAttackMagic(_v, true))
                 return 0;
 
             if (_v.Target.IsUnderAnyStatus(BattleStatus.Reflect) && !_v.Command.IsReflectNull)

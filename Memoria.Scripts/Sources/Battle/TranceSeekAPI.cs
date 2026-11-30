@@ -691,9 +691,10 @@ namespace Memoria.Scripts.TranceSeek
             return true;
         }
 
-        public static Boolean CanAttackMagic(this BattleCalculator v)
+        public static Boolean CanAttackMagic(this BattleCalculator v, Boolean RateTargetPreview = false)
         {
-            ViviFocus(v);
+            if (!RateTargetPreview)
+                ViviFocus(v);
 
             if ((v.Context.Flags & TranceSeekBattleCalcFlags.PropagationFail) != 0)
             {
@@ -865,7 +866,7 @@ namespace Memoria.Scripts.TranceSeek
         {
             var Target_TSVar = v.TargetState();
 
-            if (!v.Target.IsUnderAnyStatus(BattleStatus.EasyKill) || !Target_TSVar.ImmuneDeath || !Target_TSVar.ImmuneDirectHP)
+            if (!v.Target.IsUnderAnyStatus(BattleStatus.EasyKill) || !Target_TSVar.ImmuneDirectHP)
                 return true;
 
             v.Context.Flags |= BattleCalcFlags.Guard;
@@ -959,13 +960,28 @@ namespace Memoria.Scripts.TranceSeek
             }
         }
 
+        public static Boolean CheckDeathImmunity(this BattleCalculator v)
+        {
+            var Target_TSVar = v.TargetState();
+
+            if (Target_TSVar.ImmuneDeath)
+            {
+                Target_TSVar.TriggerSPSResistStatus = true;
+                SPS_GuardStatus(v);
+                return true;
+            }
+
+            return false;
+        }
+
         public static void SPS_GuardStatus(this BattleCalculator v)
         {
             //if (v.Command.Id == BattleCommandId.Attack && v.Caster.PlayerIndex == CharacterId.Zidane && (v.Context.Flags & BattleCalcFlags.Miss) != 0) // Don't trigger on miss and second hit dagger from Zidane
             //return;
 
+            Boolean TriggerSPS = v.TargetState().TriggerSPSResistStatus;
             Boolean CommandAttack = v.Command.Id == BattleCommandId.Attack || (v.Command.Id == TranceSeekBattleCommand.MagicWeapon_Weak || v.Command.Id == TranceSeekBattleCommand.MagicWeapon_Normal || v.Command.Id == TranceSeekBattleCommand.MagicWeapon_Strong) && v.Command.Data.info.effect_counter == 1;
-            if ((((v.Target.ResistStatus & v.Command.AbilityStatus) != 0 || ((v.Target.ResistStatus & v.Caster.WeaponStatus) != 0 && v.Caster.HasSupportAbility(SupportAbility1.AddStatus) && CommandAttack)) && (!v.Target.IsPlayer || ImmuneStatusPlayer)) || v.TargetState().TriggerSPSResistStatus) // SPS immune status.
+            if ((((v.Target.ResistStatus & v.Command.AbilityStatus) != 0 || ((v.Target.ResistStatus & v.Caster.WeaponStatus) != 0 && v.Caster.HasSupportAbility(SupportAbility1.AddStatus) && CommandAttack)) && (!v.Target.IsPlayer || ImmuneStatusPlayer)) || TriggerSPS) // SPS immune status.
             {
                 SPSEffect sps = HonoluluBattleMain.battleSPS.AddSequenceSPS(13, -1, 1);
                 v.TargetState().TriggerSPSResistStatus = false;
@@ -977,7 +993,7 @@ namespace Memoria.Scripts.TranceSeek
                 sps.posOffset = Vector3.zero;
                 //sps.scale *= 1;
                 SoundLib.PlaySoundEffect(1314); // se000046, se060146, se070003
-                if (v.Target.HpDamage == 0 && v.Target.MpDamage == 0 && (v.Command.AbilityStatus - (v.Target.ResistStatus & v.Command.AbilityStatus)) == 0)
+                if ((v.Target.HpDamage == 0 && v.Target.MpDamage == 0 && (v.Command.AbilityStatus - (v.Target.ResistStatus & v.Command.AbilityStatus)) == 0) || TriggerSPS)
                 {
                     v.Context.Flags = 0;
                     btl2d.Btl2dReqSymbolMessage(v.Target.Data, "[FF00FF]", TranceSeekMessages.MessageImmune, HUDMessage.MessageStyle.DAMAGE, 10);

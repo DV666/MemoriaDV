@@ -36,29 +36,23 @@ namespace Memoria.Scripts.TranceSeek
                 {
                     _v.Target.Libra(BattleHUD.LibraInformation.Name | BattleHUD.LibraInformation.Category | BattleHUD.LibraInformation.ElementalAffinities | BattleHUD.LibraInformation.StatusAffinities);
                 }
-                else if (_v.Command.AbilityId == TranceSeekBattleAbility.Scanga) // Scan X
+                else if (_v.Command.AbilityId == TranceSeekBattleAbility.Scanga || _v.Command.AbilityId == TranceSeekBattleAbility.Scanra) // Improved Scan
                 {
-                    if (_v.Target.IsUnderStatus(BattleStatus.EasyKill) && !TranceSeekAPI.EliteMonster(_v.Target.Data))
+                    if (_v.Target.IsUnderStatus(BattleStatus.EasyKill))
                         _v.Target.Libra(BattleHUD.LibraInformation.Name | BattleHUD.LibraInformation.Level | BattleHUD.LibraInformation.Category | BattleHUD.LibraInformation.ElementalAffinities | BattleHUD.LibraInformation.ItemSteal);
                     else
                         _v.Target.Libra(BattleHUD.LibraInformation.All);
 
-                    if (btl_para.IsNonDyingVanillaBoss(_v.Target))
-                        TargetMonster_TSVAR.HPBarValue = (_v.Target.CurrentHp - 10000);
-                    else
-                        TargetMonster_TSVAR.HPBarValue = _v.Target.CurrentHp;
+                    if (_v.Command.AbilityId == TranceSeekBattleAbility.Scanga)
+                    {
+                        if (btl_para.IsNonDyingVanillaBoss(_v.Target))
+                            TargetMonster_TSVAR.HPBarValue = (_v.Target.CurrentHp - 10000);
+                        else
+                            TargetMonster_TSVAR.HPBarValue = _v.Target.CurrentHp;
 
-                    _v.Target.State().CasterScanga = _v.Caster.Data;
-                    _v.Target.AddDelayedModifier(ShowScan, null);
-                }
-                else if (_v.Target.IsUnderStatus(BattleStatus.EasyKill) && !TranceSeekAPI.EliteMonster(_v.Target.Data)) // Boss
-                {
-                    _v.Target.Libra(BattleHUD.LibraInformation.Name | BattleHUD.LibraInformation.Level | BattleHUD.LibraInformation.Category | BattleHUD.LibraInformation.ItemSteal);
-                }
-                else if (_v.Command.AbilityId == TranceSeekBattleAbility.Scanra) // Scan +
-                {
-                    _v.Target.Libra(BattleHUD.LibraInformation.All);
-                    TranceSeekBestiaryDB.UpdateMonsterStatus(FF9StateSystem.Battle.battleMapIndex, _v.Target.Data.typeNo, TranceSeekBestiaryDB.StatusScannedPlus);
+                        _v.Target.State().CasterScanga = _v.Caster.Data;
+                        _v.Target.AddDelayedModifier(ShowScan, null);
+                    }
                 }
                 else
                 {

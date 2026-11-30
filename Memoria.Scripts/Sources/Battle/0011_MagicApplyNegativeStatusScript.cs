@@ -1,7 +1,5 @@
 ﻿using Memoria.Data;
 using System;
-using System.Collections.Generic;
-using static SiliconStudio.Social.ResponseData;
 
 namespace Memoria.Scripts.TranceSeek
 {

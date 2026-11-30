@@ -6,5 +6,6 @@ namespace Memoria.Scripts.TranceSeek
     {
         public const EnemyCategoryToken Giant = (EnemyCategoryToken)8;
         public const EnemyCategoryToken Elite = (EnemyCategoryToken)9;
+        public const EnemyCategoryToken Boss = (EnemyCategoryToken)10;
     }
 }

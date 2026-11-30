@@ -1,6 +1,7 @@
 ﻿using Assets.Scripts.Common;
 using Assets.Sources.Scripts.UI.Common;
 using FF9;
+using Memoria.Assets;
 using Memoria.Data;
 using System;
 using System.Collections.Generic;
@@ -243,6 +244,80 @@ namespace Memoria.Scripts.TranceSeek
                 new KeyValuePair<string, EnemyCategoryToken>("<color=#FF5555>Elite</color>", TranceSeekEnemyCategory.Elite)
             };
 
+            // Battle Analyze
+            private class IndexedMonster
+            {
+                public int BattleId;
+                public int MonsterIndex;
+                public string Name;
+                public uint MaxHP;
+                public EnemyCategorySet Categories;
+                public ElementSet Weak;
+                public ElementSet Half;
+                public ElementSet Guard;
+                public ElementSet Absorb;
+                public BattleStatus ResistStatus;
+                public BattleStatus InitialStatus;
+                public bool IsBoss;
+                public bool IsElite;
+            }
+
+            private class IndexedEnemyAttack
+            {
+                public int BattleId;
+                public int AttackIndex;
+                public string Name;
+                public int ScriptId;
+                public int Power;
+                public int MpCost;
+                public StatusSetId StatusSet;
+                public ElementSet Elements;
+            }
+
+            private bool _showSearchMenu = false;
+            private Rect _searchWindowRect = new Rect(310, 50, 620, 660);
+            private int _searchTab = 0; // 0 = Monsters, 1 = Enemy Attacks
+
+            private bool _isIndexingSearch = false;
+            private int _indexProgress = 0;
+            private int _indexTotal = 0;
+            private readonly List<IndexedMonster> _monsterIndex = new List<IndexedMonster>();
+            private readonly List<IndexedEnemyAttack> _attackIndex = new List<IndexedEnemyAttack>();
+
+            private string _filterNameStr = "";
+            private int _filterCategoryIdx = -1; // -1 = Tous
+            private int _filterElemAffinityMode = 0; // 0 = Weak, 1 = Half, 2 = Guard, 3 = Absorb
+            private int _filterElemIdx = -1; // -1 = Tous
+            private int _filterStatusMode = 0; // 0 = Resist, 1 = Initial
+            private int _filterStatusIdx = -1; // -1 = Tous
+            private int _filterBossMode = 0; // 0 = Tous, 1 = Boss (EasyKill), 2 = Elite
+
+            private string _filterAtkScriptIdStr = "";
+            private string _filterAtkStatusSetStr = "";
+            private int _filterAtkElemIdx = -1;
+
+            private readonly List<IndexedMonster> _filteredMonsters = new List<IndexedMonster>();
+            private readonly List<IndexedEnemyAttack> _filteredAttacks = new List<IndexedEnemyAttack>();
+            private bool _searchResultsDirty = true;
+            private int _searchPage = 0;
+            private const int SearchItemsPerPage = 25;
+            private Vector2 _searchScrollPos = Vector2.zero;
+
+            // Inverted (NOT) filter flags
+            private bool _filterNameNot = false;
+            private bool _filterCategoryNot = false;
+            private bool _filterBossNot = false;
+            private bool _filterElemNot = false;
+            private bool _filterStatusNot = false;
+            private bool _filterAtkElemNot = false;
+            private bool _filterAtkScriptIdNot = false;
+            private bool _filterAtkStatusSetNot = false;
+
+            // Sorting & CSV export state
+            private bool _searchSortByName = false;
+            private bool _searchSortDescending = false;
+            private string _lastExportStatus = "";
+
             void Update()
             {
                 bool plusPressed = UnityEngine.Input.GetKey(KeyCode.KeypadPlus) || UnityEngine.Input.GetKey(KeyCode.Plus);
@@ -306,6 +381,7 @@ namespace Memoria.Scripts.TranceSeek
                 _showLangMenu = false;
                 _showTriggerBattleMenu = false;
                 _showTeleportFieldMenu = false;
+                _showSearchMenu = false;
 
                 _unitBonesVisuals.Clear();
 
@@ -416,6 +492,12 @@ namespace Memoria.Scripts.TranceSeek
                 {
                     DrawBoneLabels();
                 }
+
+                if (_showMenu && _showSearchMenu)
+                {
+                    GUI.backgroundColor = Color.black;
+                    _searchWindowRect = GUI.Window(1417, _searchWindowRect, DrawSearchMenu, "Mod : Search DB (Monstres & Attaques)");
+                }
             }
 
             void DrawMenu(int windowID)
@@ -450,6 +532,13 @@ namespace Memoria.Scripts.TranceSeek
                 if (GUILayout.Button(_showLearningMenu ? "<color=orange><b>Fermer Player Debug</b></color>" : "<b>Ouvrir Player Debug</b>")) { bool t = !_showLearningMenu; CloseAllSubMenus(); _showLearningMenu = t; SoundLib.PlaySoundEffect(1362); }
                 if (GUILayout.Button(_showItemsMenu ? "<color=orange><b>Fermer Items Debug</b></color>" : "<b>Ouvrir Items Debug</b>")) { bool t = !_showItemsMenu; CloseAllSubMenus(); _showItemsMenu = t; SoundLib.PlaySoundEffect(1362); }
                 if (GUILayout.Button(_showLangMenu ? "<color=orange><b>Fermer Language Debug</b></color>" : "<b>Ouvrir Language Debug</b>")) { bool t = !_showLangMenu; CloseAllSubMenus(); _showLangMenu = t; SoundLib.PlaySoundEffect(1362); }
+                if (GUILayout.Button(_showSearchMenu ? "<color=orange><b>Fermer Search DB</b></color>" : "<b>Ouvrir Search DB</b>"))
+                {
+                    bool t = !_showSearchMenu;
+                    CloseAllSubMenus();
+                    _showSearchMenu = t;
+                    SoundLib.PlaySoundEffect(1362);
+                }
                 if (SceneDirector.IsFieldScene())
                 {
                     if (GUILayout.Button(_showFieldMenu ? "<color=orange><b>Fermer Debug Field</b></color>" : "<b>Ouvrir Debug Field</b>"))
@@ -2937,6 +3026,812 @@ namespace Memoria.Scripts.TranceSeek
                 PersistenSingleton<FF9StateSystem>.Instance.attr |= 2U;
 
                 Memoria.Prime.Log.Message($"[DebugMenu] Téléportation vers Field {fieldId} avec ScenarioCounter = {scenarioCounter}.");
+            }
+
+            private void StartSearchIndexBuild()
+            {
+                if (_isIndexingSearch)
+                    return;
+
+                StartCoroutine(BuildSearchIndexCoroutine());
+            }
+
+            private System.Collections.IEnumerator BuildSearchIndexCoroutine()
+            {
+                _isIndexingSearch = true;
+                _monsterIndex.Clear();
+                _attackIndex.Clear();
+                _filteredMonsters.Clear();
+                _filteredAttacks.Clear();
+                _indexProgress = 0;
+
+                // Collect and sort all battle scenes by BattleId
+                List<KeyValuePair<string, int>> scenesToRead = new List<KeyValuePair<string, int>>(FF9BattleDB.SceneData);
+                scenesToRead.Sort((a, b) => a.Value.CompareTo(b.Value));
+
+                _indexTotal = scenesToRead.Count;
+                const int scenesPerFrame = 15;
+
+                // Reused across iterations to minimize GC allocations
+                Dictionary<int, string> battleTexts = new Dictionary<int, string>();
+
+                for (int i = 0; i < scenesToRead.Count; i++)
+                {
+                    KeyValuePair<string, int> kvp = scenesToRead[i];
+                    _indexProgress = i + 1;
+
+                    try
+                    {
+                        string sceneName = kvp.Key.StartsWith("BSC_") ? kvp.Key.Substring(4) : kvp.Key;
+                        int battleId = kvp.Value;
+
+                        BTL_SCENE scene = new BTL_SCENE();
+                        scene.ReadBattleScene(sceneName);
+
+                        // Load cumulative vanilla + mod battle texts and resolve [TXID=...] tags
+                        battleTexts.Clear();
+                        try
+                        {
+                            string mesPath = Memoria.Assets.EmbadedTextResources.GetCurrentPath("/Battle/" + battleId + ".mes");
+                            FF9TextTool.ImportWithCumulativeModFiles<Int32>(mesPath, (id, str) => battleTexts[id] = str);
+                        }
+                        catch { }
+
+                        int typCount = scene.MonAddr != null ? Math.Min(scene.header.TypCount, scene.MonAddr.Length) : 0;
+                        for (int m = 0; m < typCount; m++)
+                        {
+                            SB2_MON_PARM mon = scene.MonAddr[m];
+                            if (mon == null) continue;
+
+                            string rawMobName = battleTexts.TryGetValue(m, out string foundMobName) ? foundMobName : null;
+                            string mobName = CleanAndResolveBattleText(rawMobName, $"Monster_{battleId}_{m}");
+
+                            _monsterIndex.Add(new IndexedMonster
+                            {
+                                BattleId = battleId,
+                                MonsterIndex = m,
+                                Name = mobName,
+                                MaxHP = mon.MaxHP,
+                                Categories = mon.Category ?? new EnemyCategorySet(),
+                                Weak = mon.WeakElement ?? new ElementSet(),
+                                Half = mon.HalfElement ?? new ElementSet(),
+                                Guard = mon.GuardElement ?? new ElementSet(),
+                                Absorb = mon.AbsorbElement ?? new ElementSet(),
+                                ResistStatus = mon.ResistStatus,
+                                InitialStatus = mon.InitialStatus,
+                                IsBoss = (mon.InitialStatus & BattleStatus.EasyKill) != 0,
+                                IsElite = (mon.Category != null && mon.Category.Contains(TranceSeekEnemyCategory.Elite)) || (mon.Flags & 128) != 0
+                            });
+                        }
+
+                        int atkCount = scene.atk != null ? Math.Min(scene.header.AtkCount, scene.atk.Length) : 0;
+                        for (int a = 0; a < atkCount; a++)
+                        {
+                            AA_DATA atk = scene.atk[a];
+                            if (atk == null || atk.Ref == null) continue;
+
+                            int textIdx = scene.header.TypCount + a;
+                            string rawAtkName = (battleTexts.TryGetValue(textIdx, out string foundAtkName) && !string.IsNullOrEmpty(foundAtkName))
+                                ? foundAtkName
+                                : atk.Name;
+                            string atkName = CleanAndResolveBattleText(rawAtkName, $"Atk_{a}");
+
+                            _attackIndex.Add(new IndexedEnemyAttack
+                            {
+                                BattleId = battleId,
+                                AttackIndex = a,
+                                Name = atkName,
+                                ScriptId = atk.Ref.ScriptId,
+                                Power = atk.Ref.Power,
+                                MpCost = atk.MP,
+                                StatusSet = atk.AddStatusNo,
+                                Elements = atk.Ref.Elements ?? new ElementSet()
+                            });
+                        }
+                    }
+                    catch { }
+
+                    // Yield every batch of scenes to prevent freezing Unity
+                    if ((i + 1) % scenesPerFrame == 0)
+                        yield return null;
+                }
+
+                _isIndexingSearch = false;
+                _searchResultsDirty = true;
+                SoundLib.PlaySoundEffect(108);
+            }
+
+            private System.Collections.IEnumerator BuildSearchIndexCoroutine(int scope)
+            {
+                _isIndexingSearch = true;
+                _monsterIndex.Clear();
+                _attackIndex.Clear();
+                _filteredMonsters.Clear();
+                _filteredAttacks.Clear();
+                _indexProgress = 0;
+
+                // Prépare la liste des BattleId à scanner (sans doublon de scène)
+                Dictionary<int, List<int>> battleToMonsterFilter = new Dictionary<int, List<int>>();
+                List<KeyValuePair<string, int>> scenesToRead = new List<KeyValuePair<string, int>>();
+
+                if (scope == 0) // Périmètre Bestiaire
+                {
+                    foreach (BestiaryDisplayEntry entry in TranceSeekBestiaryDB.DisplayDatabase.Values)
+                    {
+                        if (!battleToMonsterFilter.TryGetValue(entry.BattleId, out List<int> list))
+                        {
+                            list = new List<int>();
+                            battleToMonsterFilter[entry.BattleId] = list;
+                            if (FF9BattleDB.SceneData.TryGetKey(entry.BattleId, out string sceneKey) && !string.IsNullOrEmpty(sceneKey))
+                                scenesToRead.Add(new KeyValuePair<string, int>(sceneKey, entry.BattleId));
+                        }
+                        if (!list.Contains(entry.MonsterIndex))
+                            list.Add(entry.MonsterIndex);
+                    }
+                }
+                else // Périmètre complet (FF9BattleDB.SceneData)
+                {
+                    foreach (KeyValuePair<string, int> kvp in FF9BattleDB.SceneData)
+                        scenesToRead.Add(kvp);
+                }
+
+                _indexTotal = scenesToRead.Count;
+                const int scenesPerFrame = 15;
+
+                for (int i = 0; i < scenesToRead.Count; i++)
+                {
+                    KeyValuePair<string, int> kvp = scenesToRead[i];
+                    _indexProgress = i + 1;
+
+                    try
+                    {
+                        string sceneName = kvp.Key.StartsWith("BSC_") ? kvp.Key.Substring(4) : kvp.Key;
+                        int battleId = kvp.Value;
+
+                        BTL_SCENE scene = new BTL_SCENE();
+                        scene.ReadBattleScene(sceneName);
+
+                        string[] texts = null;
+                        try { texts = FF9TextTool.GetBattleText(battleId); } catch { }
+
+                        int typCount = scene.MonAddr != null ? Math.Min(scene.header.TypCount, scene.MonAddr.Length) : 0;
+                        List<int> allowedIndices = null;
+                        if (scope == 0)
+                            battleToMonsterFilter.TryGetValue(battleId, out allowedIndices);
+
+                        for (int m = 0; m < typCount; m++)
+                        {
+                            if (allowedIndices != null && !allowedIndices.Contains(m))
+                                continue;
+
+                            SB2_MON_PARM mon = scene.MonAddr[m];
+                            if (mon == null) continue;
+
+                            string mobName = (texts != null && m < texts.Length && !string.IsNullOrEmpty(texts[m]))
+                                ? SpecialFilesTranceSeek.RemoveTags(texts[m])
+                                : $"Monster_{battleId}_{m}";
+
+                            _monsterIndex.Add(new IndexedMonster
+                            {
+                                BattleId = battleId,
+                                MonsterIndex = m,
+                                Name = mobName,
+                                MaxHP = mon.MaxHP,
+                                Categories = mon.Category ?? new EnemyCategorySet(),
+                                Weak = mon.WeakElement ?? new ElementSet(),
+                                Half = mon.HalfElement ?? new ElementSet(),
+                                Guard = mon.GuardElement ?? new ElementSet(),
+                                Absorb = mon.AbsorbElement ?? new ElementSet(),
+                                ResistStatus = mon.ResistStatus,
+                                InitialStatus = mon.InitialStatus,
+                                IsBoss = (mon.InitialStatus & BattleStatus.EasyKill) != 0,
+                                IsElite = (mon.Category != null && mon.Category.Contains(TranceSeekEnemyCategory.Elite)) || (mon.Flags & 128) != 0
+                            });
+                        }
+
+                        int atkCount = scene.atk != null ? Math.Min(scene.header.AtkCount, scene.atk.Length) : 0;
+                        for (int a = 0; a < atkCount; a++)
+                        {
+                            AA_DATA atk = scene.atk[a];
+                            if (atk == null || atk.Ref == null) continue;
+
+                            int textIdx = scene.header.TypCount + a;
+                            string atkName = (texts != null && textIdx < texts.Length && !string.IsNullOrEmpty(texts[textIdx]))
+                                ? SpecialFilesTranceSeek.RemoveTags(texts[textIdx])
+                                : (!string.IsNullOrEmpty(atk.Name) ? SpecialFilesTranceSeek.RemoveTags(atk.Name) : $"Atk_{a}");
+
+                            _attackIndex.Add(new IndexedEnemyAttack
+                            {
+                                BattleId = battleId,
+                                AttackIndex = a,
+                                Name = atkName,
+                                ScriptId = atk.Ref.ScriptId,
+                                Power = atk.Ref.Power,
+                                MpCost = atk.MP,
+                                StatusSet = atk.AddStatusNo,
+                                Elements = atk.Ref.Elements ?? new ElementSet()
+                            });
+                        }
+                    }
+                    catch { }
+
+                    // Rend la main à Unity toutes les 15 scènes pour éviter tout freeze
+                    if ((i + 1) % scenesPerFrame == 0)
+                        yield return null;
+                }
+
+                _isIndexingSearch = false;
+                _searchResultsDirty = true;
+                SoundLib.PlaySoundEffect(108);
+            }
+
+            private void ApplySearchFilters()
+            {
+                _searchResultsDirty = false;
+                _searchPage = 0;
+                _searchScrollPos = Vector2.zero;
+
+                string nameQuery = string.IsNullOrEmpty(_filterNameStr) ? null : _filterNameStr.Trim();
+
+                if (_searchTab == 0)
+                {
+                    _filteredMonsters.Clear();
+
+                    EnemyCategoryToken? targetCat = _filterCategoryIdx >= 0 ? (EnemyCategoryToken?)_enemyCategoryList[_filterCategoryIdx].Value : null;
+                    ElementToken? targetElem = _filterElemIdx >= 0 ? (ElementToken?)_elementList[_filterElemIdx].Value : null;
+                    BattleStatus targetStatus = _filterStatusIdx >= 0 ? _statusList[_filterStatusIdx].Value : 0;
+
+                    for (int i = 0; i < _monsterIndex.Count; i++)
+                    {
+                        IndexedMonster m = _monsterIndex[i];
+
+                        if (nameQuery != null)
+                        {
+                            bool matchName = m.Name.IndexOf(nameQuery, StringComparison.OrdinalIgnoreCase) >= 0;
+                            if (matchName == _filterNameNot) continue;
+                        }
+
+                        if (targetCat.HasValue)
+                        {
+                            bool matchCat = m.Categories.Contains(targetCat.Value);
+                            if (matchCat == _filterCategoryNot) continue;
+                        }
+
+                        if (targetElem.HasValue)
+                        {
+                            ElementSet set = _filterElemAffinityMode == 0 ? m.Weak :
+                                             _filterElemAffinityMode == 1 ? m.Half :
+                                             _filterElemAffinityMode == 2 ? m.Guard : m.Absorb;
+                            bool matchElem = set.Contains(targetElem.Value);
+                            if (matchElem == _filterElemNot) continue;
+                        }
+
+                        if (targetStatus != 0)
+                        {
+                            BattleStatus st = _filterStatusMode == 0 ? m.ResistStatus : m.InitialStatus;
+                            bool matchStatus = (st & targetStatus) != 0;
+                            if (matchStatus == _filterStatusNot) continue;
+                        }
+
+                        if (_filterBossMode == 1 && m.IsBoss == _filterBossNot) continue;
+                        if (_filterBossMode == 2 && m.IsElite == _filterBossNot) continue;
+
+                        _filteredMonsters.Add(m);
+                    }
+
+                    // Sort filtered monsters
+                    _filteredMonsters.Sort((a, b) =>
+                    {
+                        int cmp = _searchSortByName
+                            ? String.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase)
+                            : a.BattleId.CompareTo(b.BattleId);
+
+                        if (cmp == 0) cmp = a.BattleId.CompareTo(b.BattleId);
+                        if (cmp == 0) cmp = a.MonsterIndex.CompareTo(b.MonsterIndex);
+                        return _searchSortDescending ? -cmp : cmp;
+                    });
+                }
+                else
+                {
+                    _filteredAttacks.Clear();
+
+                    bool filterScript = int.TryParse(_filterAtkScriptIdStr, out int reqScriptId);
+                    bool filterStatusSet = int.TryParse(_filterAtkStatusSetStr, out int reqStatusSet);
+                    ElementToken? targetElem = _filterAtkElemIdx >= 0 ? (ElementToken?)_elementList[_filterAtkElemIdx].Value : null;
+
+                    for (int i = 0; i < _attackIndex.Count; i++)
+                    {
+                        IndexedEnemyAttack a = _attackIndex[i];
+
+                        if (nameQuery != null)
+                        {
+                            bool matchName = a.Name.IndexOf(nameQuery, StringComparison.OrdinalIgnoreCase) >= 0;
+                            if (matchName == _filterNameNot) continue;
+                        }
+
+                        if (filterScript)
+                        {
+                            bool matchScript = a.ScriptId == reqScriptId;
+                            if (matchScript == _filterAtkScriptIdNot) continue;
+                        }
+
+                        if (filterStatusSet)
+                        {
+                            bool matchStatusSet = (int)a.StatusSet == reqStatusSet;
+                            if (matchStatusSet == _filterAtkStatusSetNot) continue;
+                        }
+
+                        if (targetElem.HasValue)
+                        {
+                            bool matchElem = a.Elements.Contains(targetElem.Value);
+                            if (matchElem == _filterAtkElemNot) continue;
+                        }
+
+                        _filteredAttacks.Add(a);
+                    }
+
+                    // Sort filtered enemy attacks
+                    _filteredAttacks.Sort((a, b) =>
+                    {
+                        int cmp = _searchSortByName
+                            ? String.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase)
+                            : a.BattleId.CompareTo(b.BattleId);
+
+                        if (cmp == 0) cmp = a.BattleId.CompareTo(b.BattleId);
+                        if (cmp == 0) cmp = a.AttackIndex.CompareTo(b.AttackIndex);
+                        return _searchSortDescending ? -cmp : cmp;
+                    });
+                }
+            }
+
+            private bool DrawNotToggle(bool current, GUIStyle toggleStyle)
+            {
+                string label = current ? "<color=#FF5555><b>NOT</b></color>" : "<color=#888888>NOT</color>";
+                bool next = GUILayout.Toggle(current, label, toggleStyle, GUILayout.Width(50));
+                if (next != current)
+                    _searchResultsDirty = true;
+                return next;
+            }
+
+            void DrawSearchMenu(int windowID)
+            {
+                GUIStyle richLabel = new GUIStyle(GUI.skin.label) { richText = true };
+                GUIStyle richCenter = new GUIStyle(GUI.skin.label) { richText = true, alignment = TextAnchor.MiddleCenter };
+                GUIStyle richToggle = new GUIStyle(GUI.skin.toggle) { richText = true };
+
+                // Barre d'indexation & Périmètre
+                GUILayout.BeginHorizontal("box");
+                if (_isIndexingSearch)
+                {
+                    GUILayout.Label($"<color=yellow>Scan en cours... {_indexProgress} / {_indexTotal}</color>", richCenter);
+                }
+                else
+                {
+                    string btnScan = _monsterIndex.Count == 0
+                        ? "<color=#55FF55><b>Scanner l'index</b></color>"
+                        : "<b>Re-scanner</b>";
+                    if (GUILayout.Button(btnScan, GUILayout.Width(160)))
+                    {
+                        StartSearchIndexBuild();
+                        GUI.FocusControl(null);
+                    }
+                    GUILayout.Label($"Index: {_monsterIndex.Count} mobs | {_attackIndex.Count} atks", richLabel);
+                }
+                GUILayout.EndHorizontal();
+
+                if (_isIndexingSearch || _monsterIndex.Count == 0)
+                {
+                    GUILayout.Space(15);
+                    GUILayout.Label(_isIndexingSearch
+                        ? "Chargement des scènes en arrière-plan..."
+                        : "Clique sur <b>Scanner l'index</b> pour charger la base en mémoire.", richCenter);
+                    GUI.DragWindow();
+                    return;
+                }
+
+                // Onglets Monstres / Attaques
+                GUILayout.BeginHorizontal();
+                if (GUILayout.Button(_searchTab == 0 ? "<color=orange><b>Monstres</b></color>" : "Monstres"))
+                {
+                    if (_searchTab != 0) { _searchTab = 0; _searchResultsDirty = true; }
+                }
+                if (GUILayout.Button(_searchTab == 1 ? "<color=orange><b>Attaques Ennemies</b></color>" : "Attaques Ennemies"))
+                {
+                    if (_searchTab != 1) { _searchTab = 1; _searchResultsDirty = true; }
+                }
+                GUILayout.EndHorizontal();
+
+                // Filter controls
+                GUILayout.BeginVertical("box");
+
+                GUILayout.BeginHorizontal();
+                GUILayout.Label("Nom :", GUILayout.Width(55));
+                string newName = GUILayout.TextField(_filterNameStr, GUILayout.Width(200));
+                if (newName != _filterNameStr) { _filterNameStr = newName; _searchResultsDirty = true; }
+                _filterNameNot = DrawNotToggle(_filterNameNot, richToggle);
+
+                GUILayout.FlexibleSpace();
+                if (GUILayout.Button("Reset Filtres", GUILayout.Width(100)))
+                {
+                    _filterNameStr = "";
+                    _filterCategoryIdx = -1;
+                    _filterElemIdx = -1;
+                    _filterStatusIdx = -1;
+                    _filterBossMode = 0;
+                    _filterAtkScriptIdStr = "";
+                    _filterAtkStatusSetStr = "";
+                    _filterAtkElemIdx = -1;
+
+                    _filterNameNot = false;
+                    _filterCategoryNot = false;
+                    _filterBossNot = false;
+                    _filterElemNot = false;
+                    _filterStatusNot = false;
+                    _filterAtkElemNot = false;
+                    _filterAtkScriptIdNot = false;
+                    _filterAtkStatusSetNot = false;
+
+                    _searchResultsDirty = true;
+                    GUI.FocusControl(null);
+                }
+                GUILayout.EndHorizontal();
+
+                if (_searchTab == 0)
+                {
+                    // Category & Boss/Elite filters
+                    GUILayout.BeginHorizontal();
+                    GUILayout.Label("Catégorie :", GUILayout.Width(85));
+                    if (GUILayout.Button("<", GUILayout.Width(25))) { _filterCategoryIdx--; if (_filterCategoryIdx < -1) _filterCategoryIdx = _enemyCategoryList.Length - 1; _searchResultsDirty = true; }
+                    string catName = _filterCategoryIdx < 0 ? "<i>Toutes</i>" : _enemyCategoryList[_filterCategoryIdx].Key;
+                    GUILayout.Label(catName, richCenter, GUILayout.Width(120));
+                    if (GUILayout.Button(">", GUILayout.Width(25))) { _filterCategoryIdx++; if (_filterCategoryIdx >= _enemyCategoryList.Length) _filterCategoryIdx = -1; _searchResultsDirty = true; }
+                    _filterCategoryNot = DrawNotToggle(_filterCategoryNot, richToggle);
+
+                    GUILayout.Space(10);
+                    string[] bossModes = { "Type: Tous", "Type: <color=red>Boss</color>", "Type: <color=orange>Elite</color>" };
+                    if (GUILayout.Button(bossModes[_filterBossMode], GUILayout.Width(120)))
+                    {
+                        _filterBossMode = (_filterBossMode + 1) % 3;
+                        _searchResultsDirty = true;
+                    }
+                    _filterBossNot = DrawNotToggle(_filterBossNot, richToggle);
+                    GUILayout.EndHorizontal();
+
+                    // Element affinity filter
+                    GUILayout.BeginHorizontal();
+                    string[] affNames = { "Weak", "Half", "Guard", "Absorb" };
+                    if (GUILayout.Button(affNames[_filterElemAffinityMode], GUILayout.Width(85)))
+                    {
+                        _filterElemAffinityMode = (_filterElemAffinityMode + 1) % 4;
+                        _searchResultsDirty = true;
+                    }
+                    if (GUILayout.Button("<", GUILayout.Width(25))) { _filterElemIdx--; if (_filterElemIdx < -1) _filterElemIdx = _elementList.Length - 1; _searchResultsDirty = true; }
+                    string elemName = _filterElemIdx < 0 ? "<i>Tous</i>" : _elementList[_filterElemIdx].Key;
+                    GUILayout.Label(elemName, richCenter, GUILayout.Width(120));
+                    if (GUILayout.Button(">", GUILayout.Width(25))) { _filterElemIdx++; if (_filterElemIdx >= _elementList.Length) _filterElemIdx = -1; _searchResultsDirty = true; }
+                    _filterElemNot = DrawNotToggle(_filterElemNot, richToggle);
+                    GUILayout.EndHorizontal();
+
+                    // Status filter
+                    GUILayout.BeginHorizontal();
+                    string[] stModes = { "Resist St.", "Init St." };
+                    if (GUILayout.Button(stModes[_filterStatusMode], GUILayout.Width(85)))
+                    {
+                        _filterStatusMode = (_filterStatusMode + 1) % 2;
+                        _searchResultsDirty = true;
+                    }
+                    if (GUILayout.Button("<", GUILayout.Width(25))) { _filterStatusIdx--; if (_filterStatusIdx < -1) _filterStatusIdx = _statusList.Length - 1; _searchResultsDirty = true; }
+                    string stName = _filterStatusIdx < 0 ? "<i>Tous</i>" : _statusList[_filterStatusIdx].Key;
+                    GUILayout.Label(stName, richCenter, GUILayout.Width(120));
+                    if (GUILayout.Button(">", GUILayout.Width(25))) { _filterStatusIdx++; if (_filterStatusIdx >= _statusList.Length) _filterStatusIdx = -1; _searchResultsDirty = true; }
+                    _filterStatusNot = DrawNotToggle(_filterStatusNot, richToggle);
+                    GUILayout.EndHorizontal();
+                }
+                else
+                {
+                    // Attack element filter
+                    GUILayout.BeginHorizontal();
+                    GUILayout.Label("Élément :", GUILayout.Width(75));
+                    if (GUILayout.Button("<", GUILayout.Width(25))) { _filterAtkElemIdx--; if (_filterAtkElemIdx < -1) _filterAtkElemIdx = _elementList.Length - 1; _searchResultsDirty = true; }
+                    string atkElem = _filterAtkElemIdx < 0 ? "<i>Tous</i>" : _elementList[_filterAtkElemIdx].Key;
+                    GUILayout.Label(atkElem, richCenter, GUILayout.Width(110));
+                    if (GUILayout.Button(">", GUILayout.Width(25))) { _filterAtkElemIdx++; if (_filterAtkElemIdx >= _elementList.Length) _filterAtkElemIdx = -1; _searchResultsDirty = true; }
+                    _filterAtkElemNot = DrawNotToggle(_filterAtkElemNot, richToggle);
+                    GUILayout.EndHorizontal();
+
+                    // Attack ScriptID & StatusSet filters
+                    GUILayout.BeginHorizontal();
+                    GUILayout.Label("ScriptID:", GUILayout.Width(60));
+                    string newScript = GUILayout.TextField(_filterAtkScriptIdStr, GUILayout.Width(50));
+                    if (newScript != _filterAtkScriptIdStr) { _filterAtkScriptIdStr = newScript; _searchResultsDirty = true; }
+                    _filterAtkScriptIdNot = DrawNotToggle(_filterAtkScriptIdNot, richToggle);
+
+                    GUILayout.Space(15);
+                    GUILayout.Label("StatSet:", GUILayout.Width(55));
+                    string newStatSet = GUILayout.TextField(_filterAtkStatusSetStr, GUILayout.Width(45));
+                    if (newStatSet != _filterAtkStatusSetStr) { _filterAtkStatusSetStr = newStatSet; _searchResultsDirty = true; }
+                    _filterAtkStatusSetNot = DrawNotToggle(_filterAtkStatusSetNot, richToggle);
+                    GUILayout.EndHorizontal();
+                }
+
+                GUILayout.EndVertical();
+
+                if (_searchResultsDirty)
+                    ApplySearchFilters();
+
+                // Pagination & Résultats
+                // Results count, sorting, CSV export, and pagination
+                int totalResults = _searchTab == 0 ? _filteredMonsters.Count : _filteredAttacks.Count;
+                int totalPages = Math.Max(1, (totalResults + SearchItemsPerPage - 1) / SearchItemsPerPage);
+                if (_searchPage >= totalPages) _searchPage = totalPages - 1;
+
+                GUILayout.BeginHorizontal();
+                GUILayout.Label($"<b>Résultats : <color=#55FF55>{totalResults}</color></b>", richLabel, GUILayout.Width(115));
+
+                string sortModeLabel = _searchSortByName ? "Tri: <color=cyan>Nom</color>" : "Tri: <color=cyan>BattleID</color>";
+                if (GUILayout.Button(sortModeLabel, GUILayout.Width(105)))
+                {
+                    _searchSortByName = !_searchSortByName;
+                    _searchResultsDirty = true;
+                    SoundLib.PlaySoundEffect(103);
+                }
+
+                if (GUILayout.Button(_searchSortDescending ? "↓ Desc" : "↑ Asc", GUILayout.Width(60)))
+                {
+                    _searchSortDescending = !_searchSortDescending;
+                    _searchResultsDirty = true;
+                    SoundLib.PlaySoundEffect(103);
+                }
+
+                if (GUILayout.Button("<color=yellow><b>Export CSV</b></color>", GUILayout.Width(95)))
+                {
+                    ExportSearchResultsToCsv();
+                    GUI.FocusControl(null);
+                }
+
+                GUILayout.FlexibleSpace();
+                if (GUILayout.Button("<", GUILayout.Width(28)) && _searchPage > 0) _searchPage--;
+                GUILayout.Label($"{_searchPage + 1}/{totalPages}", richCenter, GUILayout.Width(55));
+                if (GUILayout.Button(">", GUILayout.Width(28)) && _searchPage < totalPages - 1) _searchPage++;
+                GUILayout.EndHorizontal();
+
+                if (!string.IsNullOrEmpty(_lastExportStatus))
+                    GUILayout.Label(_lastExportStatus, richLabel);
+
+                int startIdx = _searchPage * SearchItemsPerPage;
+                int endIdx = Math.Min(startIdx + SearchItemsPerPage, totalResults);
+
+                _searchScrollPos = GUILayout.BeginScrollView(_searchScrollPos, GUILayout.Height(390));
+                if (_searchTab == 0)
+                {
+                    for (int i = startIdx; i < endIdx; i++)
+                    {
+                        IndexedMonster m = _filteredMonsters[i];
+                        GUILayout.BeginHorizontal("box");
+                        string tag = m.IsBoss ? "<color=red>[B]</color> " : (m.IsElite ? "<color=orange>[E]</color> " : "");
+                        GUILayout.Label($"{tag}<b>{m.Name}</b>", richLabel, GUILayout.Width(220));
+                        GUILayout.Label($"Btl: <color=cyan>{m.BattleId}</color> (Idx {m.MonsterIndex})", richLabel, GUILayout.Width(145));
+                        GUILayout.Label($"HP: {m.MaxHP}", richLabel, GUILayout.Width(100));
+
+                        if (GUILayout.Button("Copier ID", GUILayout.Width(75)))
+                        {
+                            _battleIdStr = m.BattleId.ToString();
+                            GUIUtility.systemCopyBuffer = m.BattleId.ToString();
+                            SoundLib.PlaySoundEffect(103);
+                        }
+                        GUILayout.EndHorizontal();
+                    }
+                }
+                else
+                {
+                    for (int i = startIdx; i < endIdx; i++)
+                    {
+                        IndexedEnemyAttack a = _filteredAttacks[i];
+                        GUILayout.BeginHorizontal("box");
+                        GUILayout.Label($"<b><color=#FFAA00>{a.Name}</color></b>", richLabel, GUILayout.Width(190));
+                        GUILayout.Label($"Btl: <color=cyan>{a.BattleId}</color> (#{a.AttackIndex})", richLabel, GUILayout.Width(130));
+                        GUILayout.Label($"Scr:{a.ScriptId} Pwr:{a.Power} St:{(int)a.StatusSet}", richLabel, GUILayout.Width(155));
+
+                        if (GUILayout.Button("Copier ID", GUILayout.Width(75)))
+                        {
+                            _battleIdStr = a.BattleId.ToString();
+                            GUIUtility.systemCopyBuffer = a.BattleId.ToString();
+                            SoundLib.PlaySoundEffect(103);
+                        }
+                        GUILayout.EndHorizontal();
+                    }
+                }
+                GUILayout.EndScrollView();
+
+                GUI.DragWindow();
+            }
+
+            private void ExportSearchResultsToCsv()
+            {
+                int count = _searchTab == 0 ? _filteredMonsters.Count : _filteredAttacks.Count;
+                if (count == 0)
+                {
+                    _lastExportStatus = "<color=red>Aucun résultat à exporter.</color>";
+                    SoundLib.PlaySoundEffect(102);
+                    return;
+                }
+
+                try
+                {
+                    string exportDir = GetTranceSeekExportDirectory();
+                    System.IO.Directory.CreateDirectory(exportDir);
+
+                    string prefix = _searchTab == 0 ? "Monsters" : "EnemyAttacks";
+                    string timestamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
+                    string filePath = System.IO.Path.Combine(exportDir, $"SearchExport_{prefix}_{timestamp}.csv");
+
+                    // Change to ',' if you prefer standard comma-separated CSV instead of French Excel ';'
+                    const char sep = ';';
+                    System.Text.StringBuilder sb = new System.Text.StringBuilder();
+
+                    if (_searchTab == 0)
+                    {
+                        sb.AppendLine($"BattleId{sep}MonsterIndex{sep}Name{sep}MaxHP{sep}IsBoss{sep}IsElite{sep}Categories{sep}Weak{sep}Half{sep}Guard{sep}Absorb{sep}ResistStatus{sep}InitialStatus");
+                        for (int i = 0; i < _filteredMonsters.Count; i++)
+                        {
+                            IndexedMonster m = _filteredMonsters[i];
+                            sb.Append(m.BattleId).Append(sep)
+                              .Append(m.MonsterIndex).Append(sep)
+                              .Append(EscapeCsv(m.Name, sep)).Append(sep)
+                              .Append(m.MaxHP).Append(sep)
+                              .Append(m.IsBoss ? "1" : "0").Append(sep)
+                              .Append(m.IsElite ? "1" : "0").Append(sep)
+                              .Append(EscapeCsv(FormatCategoriesForCsv(m.Categories), sep)).Append(sep)
+                              .Append(EscapeCsv(FormatElementsForCsv(m.Weak), sep)).Append(sep)
+                              .Append(EscapeCsv(FormatElementsForCsv(m.Half), sep)).Append(sep)
+                              .Append(EscapeCsv(FormatElementsForCsv(m.Guard), sep)).Append(sep)
+                              .Append(EscapeCsv(FormatElementsForCsv(m.Absorb), sep)).Append(sep)
+                              .Append(EscapeCsv(m.ResistStatus.ToString(), sep)).Append(sep)
+                              .AppendLine(EscapeCsv(m.InitialStatus.ToString(), sep));
+                        }
+                    }
+                    else
+                    {
+                        sb.AppendLine($"BattleId{sep}AttackIndex{sep}Name{sep}ScriptId{sep}Power{sep}MpCost{sep}StatusSet{sep}Elements");
+                        for (int i = 0; i < _filteredAttacks.Count; i++)
+                        {
+                            IndexedEnemyAttack a = _filteredAttacks[i];
+                            sb.Append(a.BattleId).Append(sep)
+                              .Append(a.AttackIndex).Append(sep)
+                              .Append(EscapeCsv(a.Name, sep)).Append(sep)
+                              .Append(a.ScriptId).Append(sep)
+                              .Append(a.Power).Append(sep)
+                              .Append(a.MpCost).Append(sep)
+                              .Append((int)a.StatusSet).Append(sep)
+                              .AppendLine(EscapeCsv(FormatElementsForCsv(a.Elements), sep));
+                        }
+                    }
+
+                    // UTF-8 with BOM so Excel preserves French accents properly
+                    System.IO.File.WriteAllText(filePath, sb.ToString(), new System.Text.UTF8Encoding(true));
+
+                    string fullPath = System.IO.Path.GetFullPath(filePath);
+                    _lastExportStatus = $"<color=#55FF55>Export OK ({count}) : {filePath}</color>";
+                    Memoria.Prime.Log.Message($"[Trance Seek Debug] CSV exported ({count} entries): {fullPath}");
+                    SoundLib.PlaySoundEffect(108);
+                }
+                catch (Exception ex)
+                {
+                    _lastExportStatus = "<color=red>Erreur export CSV (voir Memoria.log).</color>";
+                    Memoria.Prime.Log.Error(ex, "[Trance Seek Debug] Failed to export search results to CSV.");
+                    SoundLib.PlaySoundEffect(102);
+                }
+            }
+
+            private string GetTranceSeekExportDirectory()
+            {
+                string bestModPath = null;
+
+                // Locate the main TranceSeek mod folder (excluding sub-options folders)
+                foreach (AssetManager.AssetFolder folder in AssetManager.FolderLowToHigh)
+                {
+                    if (String.IsNullOrEmpty(folder.FolderPath))
+                        continue;
+
+                    if (folder.FolderPath.IndexOf("TranceSeek", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                        folder.FolderPath.IndexOf("Options", StringComparison.OrdinalIgnoreCase) < 0)
+                    {
+                        if (bestModPath == null || folder.FolderPath.Length < bestModPath.Length)
+                            bestModPath = folder.FolderPath;
+                    }
+                }
+
+                string baseDir = !String.IsNullOrEmpty(bestModPath)
+                    ? bestModPath
+                    : System.IO.Directory.GetCurrentDirectory();
+
+                return System.IO.Path.Combine(baseDir, "DebugExports");
+            }
+
+            private static string EscapeCsv(string value, char sep)
+            {
+                if (String.IsNullOrEmpty(value))
+                    return "";
+
+                if (value.IndexOf(sep) >= 0 || value.IndexOf('"') >= 0 || value.IndexOf('\n') >= 0 || value.IndexOf('\r') >= 0)
+                    return "\"" + value.Replace("\"", "\"\"") + "\"";
+
+                return value;
+            }
+
+            private static string FormatElementsForCsv(ElementSet elements)
+            {
+                if (elements == null || elements.Count == 0)
+                    return "";
+
+                List<string> names = new List<string>();
+                for (int i = 0; i < _elementList.Length; i++)
+                {
+                    if (elements.Contains(_elementList[i].Value))
+                        names.Add(System.Text.RegularExpressions.Regex.Replace(_elementList[i].Key, "<.*?>", String.Empty));
+                }
+                return String.Join(" | ", names.ToArray());
+            }
+
+            private static string FormatCategoriesForCsv(EnemyCategorySet categories)
+            {
+                if (categories == null || categories.Count == 0)
+                    return "";
+
+                List<string> names = new List<string>();
+                for (int i = 0; i < _enemyCategoryList.Length; i++)
+                {
+                    if (categories.Contains(_enemyCategoryList[i].Value))
+                        names.Add(System.Text.RegularExpressions.Regex.Replace(_enemyCategoryList[i].Key, "<.*?>", String.Empty));
+                }
+                return String.Join(" | ", names.ToArray());
+            }
+
+            private static string CleanAndResolveBattleText(string rawText, string fallback)
+            {
+                if (String.IsNullOrEmpty(rawText))
+                    return fallback;
+
+                System.Text.StringBuilder sb = new System.Text.StringBuilder(rawText.Length);
+                int pos = 0;
+
+                while (pos < rawText.Length)
+                {
+                    int tagEndPos = pos;
+                    FFIXTextTag tag = FFIXTextTag.TryRead(rawText, ref tagEndPos);
+                    if (tag != null)
+                    {
+                        if (tag.Code == FFIXTextTagCode.End)
+                            break;
+
+                        // Resolve native character name tags ([ZDNE], [STNR], [CHAR=...], etc.)
+                        if (FFIXTextTag.ConstantTextReplaceTags.Contains(tag.Code) &&
+                            tag.Code != FFIXTextTagCode.Icon &&
+                            tag.Code != FFIXTextTagCode.Text)
+                        {
+                            try
+                            {
+                                string replaced = DialogBoxSymbols.ParseSingleConstantTextReplaceTag(tag);
+                                if (!String.IsNullOrEmpty(replaced))
+                                    sb.Append(replaced);
+                            }
+                            catch { }
+                        }
+
+                        pos = tagEndPos;
+                    }
+                    else
+                    {
+                        sb.Append(rawText[pos++]);
+                    }
+                }
+
+                string cleaned = SpecialFilesTranceSeek.RemoveTags(sb.ToString())
+                    .Replace("\r", String.Empty)
+                    .Replace("\n", " ")
+                    .Trim();
+
+                return String.IsNullOrEmpty(cleaned) ? fallback : cleaned;
             }
 
             private float DrawFloatStatUI(string k, string l, float v, int labelWidth = 20, int fieldWidth = 50)
