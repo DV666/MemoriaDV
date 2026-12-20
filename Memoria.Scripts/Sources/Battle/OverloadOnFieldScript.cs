@@ -133,12 +133,21 @@ namespace Memoria.Scripts.TranceSeek
             }
         }
 
+        private bool SpawnInitFollowers = true; // true = FF8 mode, false = progressive mode (spawn followers only when the leader is moving)
+
+        // Distance between followers and the leader when initialized (used for FF8 mode)
+        private const float FieldSpawnSpacing = 250f; 
+        private const float WorldMapSpawnSpacing = 1f;
+
+        private static readonly float[] TrailAngleOffsets = new float[] { 0f, 30f, -30f, 60f, -60f, 90f, -90f };
+
         private struct LeaderState
         {
             public Vector3 LocalPosition;
             public Quaternion LocalRotation;
             public bool IsMoving;
             public bool IsRunning;
+            public bool IsPreFilled;
             public Color LightColor;
             public int Slice;
         }
@@ -163,10 +172,14 @@ namespace Memoria.Scripts.TranceSeek
             }
         }
 
+        private static readonly int SlicePropertyId = Shader.PropertyToID("_Slice");
+        private static readonly int AmpPropertyId = Shader.PropertyToID("_Amp");
+
         private class Follower
         {
             public CharacterId Id;
             public GameObject Go;
+            public Renderer[] CachedRenderers;
 
             public Animation Anim;
             public string AnimIdle;
@@ -176,16 +189,21 @@ namespace Memoria.Scripts.TranceSeek
             public int FramesBehind;
             public int IdleTimer;
 
+            public bool IsStackedOnLeader = true;
+            public bool NeedsSpawnInit = true;
+
             public Queue<LeaderState> PositionHistory = new Queue<LeaderState>();
             public List<Material> CachedMaterials = new List<Material>();
 
             public GameObject ShadowObj;
             public Transform ShadowTransform;
             public MeshRenderer ShadowRenderer;
+            public Material ShadowMaterial;
+            public Mesh CustomShadowMesh;
 
             public Transform RootBone;
             public Color LastAppliedColor = Color.clear;
-            public int DefaultSlice = 100000; // Fallback
+            public int DefaultSlice = 100000;
             public int LastAppliedSlice = -1;
         }
 
@@ -555,6 +573,7 @@ namespace Memoria.Scripts.TranceSeek
             }
         }
 
+        private bool _wasForceHidden = false;
         private bool ForceHidden
         {
             get
@@ -584,7 +603,6 @@ namespace Memoria.Scripts.TranceSeek
                 if (!FF9StateSystem.EventState.gScriptDictionary.TryGetValue(1007, out Dictionary<Int32, Int32> dict))
                 {
                     dict = new Dictionary<Int32, Int32>();
-                    // Correction de la clé (1007 au lieu de 1000)
                     FF9StateSystem.EventState.gScriptDictionary.Add(1007, dict);
                 }
                 dict[3] = value ? 1 : 0;
@@ -607,7 +625,6 @@ namespace Memoria.Scripts.TranceSeek
                 if (!FF9StateSystem.EventState.gScriptDictionary.TryGetValue(1007, out Dictionary<Int32, Int32> dict))
                 {
                     dict = new Dictionary<Int32, Int32>();
-                    // Correction de la clé (1007 au lieu de 1000)
                     FF9StateSystem.EventState.gScriptDictionary.Add(1007, dict);
                 }
                 dict[4] = value ? 1 : 0;
@@ -755,6 +772,12 @@ namespace Memoria.Scripts.TranceSeek
 
             HideFollowers(shouldHide);
 
+            if (ForceHidden != _wasForceHidden)
+            {
+                ResetFollowersPosition(ForceHidden);
+                _wasForceHidden = ForceHidden;
+            }
+
             if (lastUiState == UIManager.UIState.PartySetting && (currentState == UIManager.UIState.FieldHUD || currentState == UIManager.UIState.WorldHUD))
                 CheckSwapFollower();
             else if ((SceneDirector.IsFieldScene() || SceneDirector.IsWorldScene()) && !SceneDirector.Instance.IsFading)
@@ -900,6 +923,7 @@ namespace Memoria.Scripts.TranceSeek
                 activeFollowers.Clear();
                 int targetLayer = leaderRenderer != null ? leaderRenderer.gameObject.layer : leader.layer;
                 int delay = 25;
+                int order = 1;
 
                 foreach (CharacterId id in expectedFollowers)
                 {
@@ -908,24 +932,14 @@ namespace Memoria.Scripts.TranceSeek
                         continue;
 
                     f.FramesBehind = delay;
-
-                    if (f.Go != null)
-                    {
-                        if (IsWorldMap)
-                            f.Go.transform.localPosition = ff9.GetControlChar().pos;
-                        else
-                            f.Go.transform.localPosition = leader.transform.localPosition;
-                        f.Go.transform.localRotation = leader.transform.localRotation;
-                        f.PositionHistory.Clear();
-
-                        f.Go.SetActive(false);
-                        if (f.ShadowObj != null)
-                            f.ShadowObj.SetActive(false);
-                    }
+                    SetupFollowerInitialState(f, order, targetLayer);
 
                     activeFollowers.Add(f);
                     delay += 25;
+                    order++;
                 }
+
+                lastLeaderLocalPos = GetCurrentLeaderPos();
                 partynumber = FF9StateSystem.Common.FF9.party.MemberCount;
                 init = true;
             }
@@ -961,6 +975,7 @@ namespace Memoria.Scripts.TranceSeek
             f.Go = ModelFactory.CreateModel(modelName, false, true, Configuration.Graphics.ElementsSmoothTexture);
             GeoTexAnim.addTexAnim(f.Go, modelName);
 
+            f.CachedRenderers = f.Go.GetComponentsInChildren<Renderer>(true);
             f.Go.transform.SetParent(leader.transform.parent, false);
             f.Go.layer = targetLayer;
 
@@ -1021,6 +1036,282 @@ namespace Memoria.Scripts.TranceSeek
             return f;
         }
 
+        private Vector3 GetLeaderBackDirection()
+        {
+            if (leader == null)
+                return Vector3.forward;
+
+            Vector3 backDir = leader.transform.localRotation * Vector3.forward;
+            backDir.y = 0f;
+
+            if (backDir.sqrMagnitude > 0.0001f)
+                backDir.Normalize();
+            else
+                backDir = Vector3.forward;
+
+            return backDir;
+        }
+
+        private bool TryProjectOnWalkMesh(Vector3 targetPos, float referenceY, out Vector3 projectedPos)
+        {
+            projectedPos = targetPos;
+
+            if (IsWorldMap || actorleader == null || actorleader.fieldMapActorController == null)
+                return false;
+
+            FieldMapActorController fmac = actorleader.fieldMapActorController;
+            WalkMesh walkMesh = fmac.walkMesh;
+            FieldMap fieldMap = fmac.fieldMap;
+
+            if (walkMesh == null || walkMesh.tris == null || walkMesh.tris.Count == 0)
+                return false;
+
+            int bestTriIdx = -1;
+            float bestHeightDiff = 432f;
+            Vector3 bestPos = targetPos;
+
+            List<WalkMeshTriangle> tris = walkMesh.tris;
+            BGI_DEF bgi = fieldMap != null ? fieldMap.bgi : null;
+
+            for (int i = 0; i < tris.Count; i++)
+            {
+                WalkMeshTriangle tri = tris[i];
+                if ((tri.triFlags & 1) == 0)
+                    continue;
+
+                Vector3 v0 = tri.originalVertices[0];
+                Vector3 v1 = tri.originalVertices[1];
+                Vector3 v2 = tri.originalVertices[2];
+
+                if (!Math3D.PointInsideTriangleTestXZ(targetPos, v0, v1, v2))
+                    continue;
+
+                Vector3 bary = Math3D.CalculateBarycentricRatioXZ(targetPos, v0, v1, v2);
+                Vector3 posOnTri = v0 * bary.x + v1 * bary.y + v2 * bary.z;
+
+                if (bgi != null && bgi.floorList != null && tri.floorIdx >= 0 && tri.floorIdx < bgi.floorList.Count)
+                {
+                    BGI_FLOOR_DEF floor = bgi.floorList[tri.floorIdx];
+                    posOnTri.y += (float)(floor.curPos.coord[1] - floor.orgPos.coord[1]);
+                }
+
+                float heightDiff = Mathf.Abs(posOnTri.y - referenceY);
+                if (heightDiff < bestHeightDiff)
+                {
+                    bestHeightDiff = heightDiff;
+                    bestTriIdx = i;
+                    bestPos = posOnTri;
+                }
+            }
+
+            if (bestTriIdx != -1)
+            {
+                projectedPos = bestPos;
+                return true;
+            }
+
+            return false;
+        }
+
+        private List<Vector3> TraceWalkMeshTrail(Vector3 startPos, Vector3 initialBackDir, float targetDistance, out float reachedDistance)
+        {
+            List<Vector3> trail = new List<Vector3>();
+            reachedDistance = 0f;
+
+            Vector3 currentPos = startPos;
+            if (TryProjectOnWalkMesh(startPos, startPos.y, out Vector3 snappedStart))
+                currentPos = snappedStart;
+
+            trail.Add(currentPos);
+
+            Vector3 currentDir = initialBackDir;
+            const float stepSize = 25f;
+
+            while (reachedDistance < targetDistance)
+            {
+                float step = Mathf.Min(stepSize, targetDistance - reachedDistance);
+                bool foundStep = false;
+
+                for (int a = 0; a < TrailAngleOffsets.Length; a++)
+                {
+                    float angle = TrailAngleOffsets[a];
+                    Vector3 testDir = angle == 0f ? currentDir : (Quaternion.Euler(0f, angle, 0f) * currentDir);
+                    testDir.y = 0f;
+                    if (testDir.sqrMagnitude < 0.0001f)
+                        continue;
+                    testDir.Normalize();
+
+                    if (Vector3.Dot(testDir, initialBackDir) < -0.25f)
+                        continue;
+
+                    Vector3 candidate = currentPos + testDir * step;
+                    if (TryProjectOnWalkMesh(candidate, currentPos.y, out Vector3 projected))
+                    {
+                        currentPos = projected;
+                        currentDir = testDir;
+                        trail.Add(currentPos);
+                        reachedDistance += step;
+                        foundStep = true;
+                        break;
+                    }
+                }
+
+                if (!foundStep)
+                    break;
+            }
+
+            return trail;
+        }
+
+        private void SampleTrailAtDistance(List<Vector3> trail, float targetDist, Quaternion fallbackRot, out Vector3 position, out Quaternion rotation)
+        {
+            position = trail[0];
+            rotation = fallbackRot;
+
+            if (trail.Count < 2)
+                return;
+
+            float accumulated = 0f;
+            for (int i = 0; i < trail.Count - 1; i++)
+            {
+                Vector3 a = trail[i];
+                Vector3 b = trail[i + 1];
+                float dx = b.x - a.x;
+                float dz = b.z - a.z;
+                float segLen = Mathf.Sqrt(dx * dx + dz * dz);
+
+                if (segLen < 0.0001f)
+                    continue;
+
+                if (accumulated + segLen >= targetDist || i == trail.Count - 2)
+                {
+                    float t = Mathf.Clamp01((targetDist - accumulated) / segLen);
+                    position = Vector3.Lerp(a, b, t);
+
+                    Vector3 lookDir = a - b;
+                    float yaw = Mathf.Atan2(-lookDir.x, -lookDir.z) * Mathf.Rad2Deg;
+                    rotation = Quaternion.Euler(0f, yaw, 0f);
+                    return;
+                }
+
+                accumulated += segLen;
+            }
+
+            position = trail[trail.Count - 1];
+        }
+
+        private Vector3 GetCurrentLeaderPos()
+        {
+            if (IsWorldMap && ff9.GetControlChar() != null)
+                return ff9.GetControlChar().pos;
+
+            return leader != null ? leader.transform.localPosition : Vector3.zero;
+        }
+
+        private void SetupFollowerInitialState(Follower f, int followerOrder, int targetLayer)
+        {
+            if (f.Go == null || leader == null)
+                return;
+
+            f.PositionHistory.Clear();
+            f.NeedsSpawnInit = false;
+
+            Vector3 leaderPos = GetCurrentLeaderPos();
+            Quaternion leaderRot = leader.transform.localRotation;
+
+            if (!SpawnInitFollowers)
+            {
+                f.Go.transform.localPosition = leaderPos;
+                f.Go.transform.localRotation = leaderRot;
+                f.IsStackedOnLeader = true;
+                SetFollowerVisible(f, false);
+                return;
+            }
+
+            float spacing = IsWorldMap ? WorldMapSpawnSpacing : FieldSpawnSpacing;
+            float targetDist = spacing * followerOrder;
+            Vector3 backDir = GetLeaderBackDirection();
+
+            Vector3 spawnPos;
+            Quaternion spawnRot = leaderRot;
+            List<Vector3> fieldTrail = null;
+            float reachedDist = targetDist;
+
+            if (!IsWorldMap && actorleader != null && actorleader.fieldMapActorController != null && actorleader.fieldMapActorController.walkMesh != null)
+            {
+                fieldTrail = TraceWalkMeshTrail(leaderPos, backDir, targetDist, out reachedDist);
+
+                float minRequiredDist = spacing * (followerOrder - 0.5f);
+                if (reachedDist < minRequiredDist)
+                {
+                    f.Go.transform.localPosition = leaderPos;
+                    f.Go.transform.localRotation = leaderRot;
+                    f.IsStackedOnLeader = true;
+                    SetFollowerVisible(f, false);
+                    return;
+                }
+
+                SampleTrailAtDistance(fieldTrail, reachedDist, leaderRot, out spawnPos, out spawnRot);
+            }
+            else
+            {
+                spawnPos = leaderPos + backDir * targetDist;
+            }
+
+            Color leaderColor = GetLeaderColor();
+            int leaderSlice = GetLeaderSlice();
+
+            f.Go.layer = targetLayer;
+            if (f.CachedRenderers != null)
+            {
+                for (int i = 0; i < f.CachedRenderers.Length; i++)
+                    if (f.CachedRenderers[i] != null)
+                        f.CachedRenderers[i].gameObject.layer = targetLayer;
+            }
+
+            if (f.Go.transform.parent != leader.transform.parent)
+                f.Go.transform.SetParent(leader.transform.parent, false);
+
+            f.Go.transform.localPosition = spawnPos;
+            f.Go.transform.localRotation = spawnRot;
+
+            int steps = f.FramesBehind;
+            for (int step = 1; step <= steps; step++)
+            {
+                float t = (float)step / steps;
+                Vector3 interpPos;
+                Quaternion interpRot;
+
+                if (fieldTrail != null)
+                    SampleTrailAtDistance(fieldTrail, reachedDist * (1f - t), leaderRot, out interpPos, out interpRot);
+                else
+                {
+                    interpPos = Vector3.Lerp(spawnPos, leaderPos, t);
+                    interpRot = leaderRot;
+                }
+
+                LeaderState interpolated = new LeaderState
+                {
+                    LocalPosition = interpPos,
+                    LocalRotation = interpRot,
+                    IsMoving = true,
+                    IsRunning = IsWorldMap,
+                    IsPreFilled = true,
+                    LightColor = leaderColor,
+                    Slice = leaderSlice
+                };
+                f.PositionHistory.Enqueue(interpolated);
+            }
+
+            ApplyFollowerColor(f, leaderColor);
+            ApplyFollowerSlice(f, leaderSlice);
+
+            f.IsStackedOnLeader = false;
+            SetFollowerVisible(f, !FollowersHidden);
+            PlayAnimation(f, f.AnimIdle);
+            UpdateFollowerShadow(f);
+        }
+
         private void UpdateModelsOnFieldCache()
         {
             modelsOnFieldCache.Clear();
@@ -1048,6 +1339,15 @@ namespace Memoria.Scripts.TranceSeek
             return false;
         }
 
+        private void SetFollowerVisible(Follower f, bool visible)
+        {
+            if (f.Go != null && f.Go.activeSelf != visible)
+                f.Go.SetActive(visible);
+
+            if (f.ShadowObj != null && f.ShadowObj.activeSelf != visible)
+                f.ShadowObj.SetActive(visible);
+        }
+
         private void ProcessFollowers()
         {
             UIManager uiManager = PersistenSingleton<UIManager>.Instance;
@@ -1061,12 +1361,14 @@ namespace Memoria.Scripts.TranceSeek
             if (!init || leader == null)
                 InitFollower();
 
-            //if (FollowersHidden)
-                //HideFollowers(false);
+            if (leader == null)
+                return;
 
             Vector3 currentLeaderPos;
             if (IsWorldMap)
             {
+                if (ff9.GetControlChar() == null)
+                    return;
                 leader_model_id = ff9.GetControlChar().originalActor.model;
                 currentLeaderPos = ff9.GetControlChar().pos;
             }
@@ -1076,7 +1378,8 @@ namespace Memoria.Scripts.TranceSeek
             }
 
             float sqrDistanceMoved = (currentLeaderPos - lastLeaderLocalPos).sqrMagnitude;
-            LeaderState leaderstate = new LeaderState();
+            bool leaderMoved = false;
+            LeaderState currentLeaderState = new LeaderState();
 
             if (IsWorldMap && sqrDistanceMoved > 1024f)
             {
@@ -1099,137 +1402,87 @@ namespace Memoria.Scripts.TranceSeek
             }
             else if (sqrDistanceMoved > 0.0001f)
             {
-                leaderstate.LocalPosition = currentLeaderPos;
-                leaderstate.LocalRotation = leader.transform.localRotation;
-                leaderstate.IsMoving = true;
-                leaderstate.IsRunning = !IsWorldMap && ActorAnimRunning.Contains(actorleader.anim);
-                leaderstate.LightColor = GetLeaderColor();
-                leaderstate.Slice = GetLeaderSlice();
-
-                foreach (Follower f in activeFollowers)
-                    f.PositionHistory.Enqueue(leaderstate);
+                leaderMoved = true;
+                currentLeaderState.LocalPosition = currentLeaderPos;
+                currentLeaderState.LocalRotation = leader.transform.localRotation;
+                currentLeaderState.IsMoving = true;
+                currentLeaderState.IsRunning = !IsWorldMap && ActorAnimRunning.Contains(actorleader.anim);
+                currentLeaderState.LightColor = GetLeaderColor();
+                currentLeaderState.Slice = GetLeaderSlice();
             }
 
-            foreach (Follower f in activeFollowers)
+            int targetLayer = leaderRenderer != null ? leaderRenderer.gameObject.layer : leader.layer;
+
+            for (int i = 0; i < activeFollowers.Count; i++)
             {
+                Follower f = activeFollowers[i];
                 if (f.Go == null)
                     continue;
 
                 bool isNpcOnField = !IsWorldMap && IsCharacterModelPresentOnField(f.Id);
                 bool isNotInParty = !FF9StateSystem.Common.FF9.party.IsInParty(f.Id);
-                if (Debug)
-                    Log.Message("FollowersHidden = " + FollowersHidden + " / isNpcOnField = " + isNpcOnField + " / isNotInParty = " + isNotInParty);
 
                 if (FollowersHidden || isNpcOnField || isNotInParty)
                 {
-                    if (Debug)
-                        Log.Message($"Folllower {f.Id} is hidden !");
-
-                    if (f.Go.activeSelf)
-                    {
-                        f.Go.SetActive(false);
-                        if (f.ShadowObj != null)
-                            f.ShadowObj.SetActive(false);
-                    }
+                    SetFollowerVisible(f, false);
+                    f.PositionHistory.Clear();
+                    f.IsStackedOnLeader = true;
+                    f.NeedsSpawnInit = true;
                     continue;
                 }
 
-                if (!f.Go.activeSelf)
-                {
-                    int targetLayer = leaderRenderer != null ? leaderRenderer.gameObject.layer : leader.layer;
-                    f.Go.layer = targetLayer;
-                    foreach (Renderer r in f.Go.GetComponentsInChildren<Renderer>(true))
-                        r.gameObject.layer = targetLayer;
+                if (f.NeedsSpawnInit)
+                    SetupFollowerInitialState(f, i + 1, targetLayer);
 
-                    if (leader != null && f.Go.transform.parent != leader.transform.parent)
+                if (leaderMoved)
+                    f.PositionHistory.Enqueue(currentLeaderState);
+
+                if (f.IsStackedOnLeader)
+                {
+                    if (f.PositionHistory.Count <= f.FramesBehind)
+                    {
+                        SetFollowerVisible(f, false);
+                        continue;
+                    }
+
+                    f.IsStackedOnLeader = false;
+                    f.Go.layer = targetLayer;
+
+                    if (f.CachedRenderers != null)
+                    {
+                        for (int r = 0; r < f.CachedRenderers.Length; r++)
+                            if (f.CachedRenderers[r] != null)
+                                f.CachedRenderers[r].gameObject.layer = targetLayer;
+                    }
+
+                    if (f.Go.transform.parent != leader.transform.parent)
                         f.Go.transform.SetParent(leader.transform.parent, false);
 
-                    if (IsWorldMap && ff9.GetControlChar() != null)
-                        f.Go.transform.localPosition = ff9.GetControlChar().pos;
-                    else if (!IsWorldMap && leader != null)
-                        f.Go.transform.localPosition = leader.transform.localPosition;
-
-                    if (leader != null)
-                        f.Go.transform.localRotation = leader.transform.localRotation;
-
-                    f.PositionHistory.Clear();
-                    ApplyFollowerColor(f, GetLeaderColor());
-                    ApplyFollowerSlice(f, GetLeaderSlice());
-
-                    f.Go.SetActive(true);
-                    if (f.ShadowObj != null)
-                        f.ShadowObj.SetActive(true);
-
-                    PlayAnimation(f, f.AnimIdle);
-                }
-
-                if (f.ShadowObj != null)
-                {
-                    if (IsWorldMap && leader != null)
-                    {
-                        PosObj leaderPosObj = ff9.GetControlChar_PosObj();
-                        WMShadow leaderShadow = leaderPosObj != null ? Singleton<WMWorld>.Instance.GetShadow(leaderPosObj) : null;
-
-                        if (leaderShadow != null && leaderShadow.gameObject.activeSelf)
-                        {
-                            f.ShadowRenderer.enabled = f.Go.activeSelf;
-                            f.ShadowTransform.localScale = leaderShadow.transform.localScale;
-
-                            if (leaderShadow.Material != null && f.ShadowRenderer.material != null)
-                                f.ShadowRenderer.material.SetFloat("_Amp", leaderShadow.Material.GetFloat("_Amp"));
-
-                            f.ShadowTransform.position = new Vector3(f.Go.transform.position.x, f.Go.transform.position.y + 0.1f, f.Go.transform.position.z);
-                        }
-                        else
-                        {
-                            f.ShadowRenderer.enabled = false;
-                        }
-                    }
-                    else if (!IsWorldMap && actorleader != null)
-                    {
-                        int leaderUid = actorleader.uid;
-                        if (!actorleader.isShadowOff && FF9StateSystem.Field.FF9Field.loc.map.shadowArray.TryGetValue(leaderUid, out FF9Shadow leaderShadow))
-                        {
-                            f.ShadowRenderer.enabled = f.Go.activeSelf;
-                                f.ShadowTransform.localScale = new Vector3(leaderShadow.xScale, 1f, leaderShadow.zScale);
-                                Byte amp = (Byte)(leaderShadow.amp * 2);
-                                f.ShadowRenderer.material.SetColor(ColorPropertyId, new Color32(amp, amp, amp, 255));
-                                Vector3 basePos = f.RootBone != null ? f.RootBone.position : f.Go.transform.localPosition;
-                                Vector3 shadowPos = new Vector3(basePos.x, f.Go.transform.localPosition.y, basePos.z);
-                                f.ShadowTransform.localPosition = shadowPos + new Vector3(leaderShadow.xOffset, 5f, leaderShadow.zOffset);
-                        }
-                        else
-                        {
-                            f.ShadowRenderer.enabled = false;
-                        }
-                    }
+                    SetFollowerVisible(f, true);
                 }
 
                 if (f.PositionHistory.Count > f.FramesBehind)
                 {
+                    LeaderState targetState = currentLeaderState;
                     while (f.PositionHistory.Count > f.FramesBehind)
-                        leaderstate = f.PositionHistory.Dequeue();
+                        targetState = f.PositionHistory.Dequeue();
 
-                    f.Go.transform.localPosition = leaderstate.LocalPosition;
-                    f.Go.transform.localRotation = leaderstate.LocalRotation;
-                    ApplyFollowerColor(f, leaderstate.LightColor);
-                    ApplyFollowerSlice(f, leaderstate.Slice);
+                    f.Go.transform.localPosition = targetState.LocalPosition;
+                    f.Go.transform.localRotation = targetState.LocalRotation;
+                    ApplyFollowerColor(f, targetState.LightColor);
+                    ApplyFollowerSlice(f, targetState.Slice);
 
-                    if (leaderstate.IsMoving && ActorAnimIdle.Contains(GetLeaderAnimID()))
+                    bool shouldRun = targetState.IsPreFilled ? currentLeaderState.IsRunning : targetState.IsRunning;
+
+                    if (targetState.IsMoving && ActorAnimIdle.Contains(GetLeaderAnimID()))
                         PlayAnimation(f, f.AnimIdle);
-                    else if (IsWorldMap || leaderstate.IsRunning)
+                    else if (IsWorldMap || shouldRun)
                         PlayAnimation(f, f.AnimRun);
                     else
                         PlayAnimation(f, f.AnimWalk);
                 }
                 else
                 {
-                    if (f.PositionHistory.Count == 0) // When the leader init on a field, apply good light/slice for followers.
-                    {
-                        ApplyFollowerColor(f, GetLeaderColor());
-                        ApplyFollowerSlice(f, GetLeaderSlice());
-                    }
-
                     f.IdleTimer -= speedFactor;
 
                     if (f.IdleTimer < 0)
@@ -1240,9 +1493,59 @@ namespace Memoria.Scripts.TranceSeek
                     else if (!f.Anim.IsPlaying(f.AnimInactive))
                         PlayAnimation(f, f.AnimIdle);
                 }
+
+                UpdateFollowerShadow(f);
             }
 
             lastLeaderLocalPos = currentLeaderPos;
+        }
+
+        private void UpdateFollowerShadow(Follower f)
+        {
+            if (f.ShadowObj == null || f.ShadowRenderer == null)
+                return;
+
+            if (IsWorldMap && leader != null)
+            {
+                PosObj leaderPosObj = ff9.GetControlChar_PosObj();
+                WMShadow leaderShadow = leaderPosObj != null ? Singleton<WMWorld>.Instance.GetShadow(leaderPosObj) : null;
+
+                if (leaderShadow != null && leaderShadow.gameObject.activeSelf)
+                {
+                    f.ShadowRenderer.enabled = f.Go.activeSelf;
+                    f.ShadowTransform.localScale = leaderShadow.transform.localScale;
+
+                    if (leaderShadow.Material != null && f.ShadowMaterial != null)
+                        f.ShadowMaterial.SetFloat(AmpPropertyId, leaderShadow.Material.GetFloat(AmpPropertyId));
+
+                    f.ShadowTransform.position = new Vector3(f.Go.transform.position.x, f.Go.transform.position.y + 0.1f, f.Go.transform.position.z);
+                }
+                else
+                {
+                    f.ShadowRenderer.enabled = false;
+                }
+            }
+            else if (!IsWorldMap && actorleader != null)
+            {
+                int leaderUid = actorleader.uid;
+                if (!actorleader.isShadowOff && FF9StateSystem.Field.FF9Field.loc.map.shadowArray.TryGetValue(leaderUid, out FF9Shadow leaderShadow))
+                {
+                    f.ShadowRenderer.enabled = f.Go.activeSelf;
+                    f.ShadowTransform.localScale = new Vector3(leaderShadow.xScale, 1f, leaderShadow.zScale);
+                    Byte amp = (Byte)(leaderShadow.amp * 2);
+
+                    if (f.ShadowMaterial != null)
+                        f.ShadowMaterial.SetColor(ColorPropertyId, new Color32(amp, amp, amp, 255));
+
+                    Vector3 basePos = f.RootBone != null ? f.RootBone.position : f.Go.transform.localPosition;
+                    Vector3 shadowPos = new Vector3(basePos.x, f.Go.transform.localPosition.y, basePos.z);
+                    f.ShadowTransform.localPosition = shadowPos + new Vector3(leaderShadow.xOffset, 5f, leaderShadow.zOffset);
+                }
+                else
+                {
+                    f.ShadowRenderer.enabled = false;
+                }
+            }
         }
 
         public void CheckSwapFollower()
@@ -1293,32 +1596,23 @@ namespace Memoria.Scripts.TranceSeek
             activeFollowers.Clear();
             int targetLayer = leaderRenderer != null ? leaderRenderer.gameObject.layer : leader.layer;
             int delay = 25;
+            int order = 1;
 
             foreach (CharacterId id in expectedFollowers)
             {
                 Follower f = GetOrCreateFollower(id, targetLayer);
-                if (f == null) continue;
+                if (f == null)
+                    continue;
 
                 f.FramesBehind = delay;
-
-                if (f.Go != null)
-                {
-                    if (IsWorldMap)
-                        f.Go.transform.localPosition = ff9.GetControlChar().pos;
-                    else
-                        f.Go.transform.localPosition = leader.transform.localPosition;
-
-                    f.Go.transform.localRotation = leader.transform.localRotation;
-                    f.PositionHistory.Clear();
-
-                    f.Go.SetActive(false);
-                    if (f.ShadowObj != null)
-                        f.ShadowObj.SetActive(false);
-                }
+                SetupFollowerInitialState(f, order, targetLayer);
 
                 activeFollowers.Add(f);
                 delay += 25;
+                order++;
             }
+
+            lastLeaderLocalPos = GetCurrentLeaderPos();
         }
 
         private void CreateFollowerShadow(Follower f)
@@ -1337,6 +1631,7 @@ namespace Memoria.Scripts.TranceSeek
 
                     f.ShadowTransform = f.ShadowObj.transform;
                     f.ShadowRenderer = f.ShadowObj.GetComponent<Renderer>() as MeshRenderer;
+                    f.ShadowMaterial = f.ShadowRenderer != null ? f.ShadowRenderer.material : null;
                 }
             }
             else
@@ -1369,16 +1664,47 @@ namespace Memoria.Scripts.TranceSeek
 
                 Material material = new Material(ShadersLoader.Find("PSX/FieldMapActorShadow"));
                 material.mainTexture = AssetManager.Load<Texture2D>("CommonAsset/Common/shadow_plate", false);
-                f.ShadowRenderer.material = material;
-                f.ShadowRenderer.material.color = Color.black;
+                material.color = Color.black;
+                f.ShadowRenderer.sharedMaterial = material;
                 f.ShadowTransform = f.ShadowObj.transform;
                 meshFilter.sharedMesh.bounds = new Bounds(Vector3.zero, Vector3.one * float.MaxValue * 0.01f);
+
+                f.CustomShadowMesh = mesh;
+                f.ShadowMaterial = material;
             }
         }
 
         private void HideFollowers(Boolean hide)
         {
             FollowersHidden = hide;
+        }
+
+        private void ResetFollowersPosition(bool isForceHidden) // For ForceHidden replace correctly the followers behind the leader.
+        {
+            Vector3 leaderPos = GetCurrentLeaderPos();
+            Quaternion leaderRot = leader != null ? leader.transform.localRotation : Quaternion.identity;
+
+            for (int i = 0; i < activeFollowers.Count; i++)
+            {
+                Follower f = activeFollowers[i];
+                f.PositionHistory.Clear();
+                f.IsStackedOnLeader = true;
+                f.NeedsSpawnInit = true;
+
+                if (isForceHidden)
+                {
+                    SetFollowerVisible(f, false);
+
+                    if (f.Go != null && leader != null)
+                    {
+                        f.Go.transform.localPosition = leaderPos;
+                        f.Go.transform.localRotation = leaderRot;
+                    }
+                }
+            }
+
+            if (leader != null)
+                lastLeaderLocalPos = leaderPos;
         }
 
         private int GetLeaderModelID()
@@ -1479,34 +1805,47 @@ namespace Memoria.Scripts.TranceSeek
 
         private void ClearFollowers()
         {
-            if (activeFollowers.Count == 0) return;
+            if (activeFollowers.Count == 0 && followerPool.Count == 0)
+                return;
 
             foreach (Follower f in followerPool.Values)
             {
+                for (int i = 0; i < f.CachedMaterials.Count; i++)
+                {
+                    if (f.CachedMaterials[i] != null)
+                        Destroy(f.CachedMaterials[i]);
+                }
+                f.CachedMaterials.Clear();
+
                 if (f.Go != null)
                 {
                     f.Go.SetActive(false);
                     Destroy(f.Go);
                 }
+
+                if (f.ShadowMaterial != null)
+                    Destroy(f.ShadowMaterial);
+
+                if (f.CustomShadowMesh != null)
+                    Destroy(f.CustomShadowMesh);
+
                 if (f.ShadowObj != null)
                 {
-                    if (f.ShadowRenderer != null && f.ShadowRenderer.material != null)
-                        Destroy(f.ShadowRenderer.material);
-
                     f.ShadowObj.SetActive(false);
                     Destroy(f.ShadowObj);
                 }
             }
 
+            activeFollowers.Clear();
+            followerPool.Clear();
             leader = null;
             actorleader = null;
             leaderRenderer = null;
             cachedLeaderRenderers = null;
-            followerPool.Clear();
             IsWorldMap = false;
             init = false;
+            _wasForceHidden = false;
         }
-
         private void PlayAnimation(Follower f, string animName)
         {
             if (f.Anim == null)
@@ -1535,9 +1874,22 @@ namespace Memoria.Scripts.TranceSeek
 
         private void ClearHistoryFollowers()
         {
-            foreach (Follower f in activeFollowers)
-                if (f.Anim != null)
+            if (leader == null)
+            {
+                foreach (Follower f in activeFollowers)
+                {
                     f.PositionHistory.Clear();
+                    f.IsStackedOnLeader = true;
+                    SetFollowerVisible(f, false);
+                }
+                return;
+            }
+
+            int targetLayer = leaderRenderer != null ? leaderRenderer.gameObject.layer : leader.layer;
+            for (int i = 0; i < activeFollowers.Count; i++)
+                SetupFollowerInitialState(activeFollowers[i], i + 1, targetLayer);
+
+            lastLeaderLocalPos = GetCurrentLeaderPos();
         }
     }
 }
