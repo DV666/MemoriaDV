@@ -87,47 +87,39 @@ namespace Memoria.Scripts.TranceSeek
                 FF9TextTool.SetCommandName(BattleCommandId.HolySword2, TranceSeekBattleCommand.SeikenPlusCMDNameVanilla[Localization.CurrentDisplaySymbol]);
             }
 
-            int IdDict = (int)(2000 + player.Index);
-            if (!FF9StateSystem.EventState.gScriptDictionary.TryGetValue(IdDict, out Dictionary<Int32, Int32> dictbattle))
+            var charState = player.State();
+            if (player.saExtended.Contains(TranceSeekSupportAbility.Anastrophe))
             {
-                dictbattle = new Dictionary<Int32, Int32>();
-                FF9StateSystem.EventState.gScriptDictionary.Add(IdDict, dictbattle);
-                dictbattle[1] = 0;
-                dictbattle[2] = 0;
-                dictbattle[3] = 0;
-            }
+                charState.Anastrophe_NewHPValue = 0;
+                charState.Anastrophe_NewMPValue = 0;
+                FF9Play_UpdateFromOverload(player);
+                int factor = (player.saExtended.Contains(TranceSeekSupportAbility.Anastrophe_Boosted)) ? 1 : 2;
+                charState.Anastrophe_NewHPValue = (int)(player.max.mp / factor);
+                charState.Anastrophe_NewMPValue = (int)(player.max.hp / factor);
 
-            if (player.saExtended.Contains(TranceSeekSupportAbility.Anastrophe_Boosted)) // SA Anastrophe+
-            {
-                if (dictbattle[3] != 2)
+                if (player.saExtended.Contains(TranceSeekSupportAbility.HP5))
                 {
-                    dictbattle[1] = 0;
-                    dictbattle[2] = 0;
-                    dictbattle[3] = 2;
-                    FF9Play_UpdateFromOverload(player);
-                    dictbattle[1] = (int)(player.max.hp);
-                    dictbattle[2] = (int)(player.max.mp);
-                    FF9Play_UpdateFromOverload(player);
+                    charState.Anastrophe_NewHPValue += (charState.Anastrophe_NewHPValue * (player.saExtended.Contains(TranceSeekSupportAbility.HP5_Boosted) ? 10 : 5)) / 100;
                 }
-            }
-            else if (player.saExtended.Contains(TranceSeekSupportAbility.Anastrophe)) // SA Anastrophe
-            {
-                if (dictbattle[3] != 1)
+                if (player.saExtended.Contains(TranceSeekSupportAbility.HP10))
                 {
-                    dictbattle[1] = 0;
-                    dictbattle[2] = 0;
-                    dictbattle[3] = 1;
-                    FF9Play_UpdateFromOverload(player);
-                    dictbattle[1] = (int)(player.max.hp / 2);
-                    dictbattle[2] = (int)(player.max.mp / 2);
-                    FF9Play_UpdateFromOverload(player);
+                    charState.Anastrophe_NewHPValue += (charState.Anastrophe_NewHPValue * (player.saExtended.Contains(TranceSeekSupportAbility.HP10_Boosted) ? 20 : 10)) / 100;
                 }
-            }
-            else
-            {
-                dictbattle[1] = 0;
-                dictbattle[2] = 0;
-                dictbattle[3] = 0;
+                if (player.saExtended.Contains(TranceSeekSupportAbility.MP5))
+                {
+                    charState.Anastrophe_NewMPValue += (charState.Anastrophe_NewMPValue * (player.saExtended.Contains(TranceSeekSupportAbility.MP5_Boosted) ? 10 : 5)) / 100;
+                }
+                if (player.saExtended.Contains(TranceSeekSupportAbility.MP10))
+                {
+                    charState.Anastrophe_NewMPValue += (charState.Anastrophe_NewMPValue * (player.saExtended.Contains(TranceSeekSupportAbility.MP10_Boosted) ? 20 : 10)) / 100;
+                }
+                if (player.saExtended.Contains(TranceSeekSupportAbility.GlassCanon))
+                {
+                    charState.Anastrophe_NewHPValue = (charState.Anastrophe_NewHPValue - charState.Anastrophe_NewHPValue / (player.saExtended.Contains(TranceSeekSupportAbility.GlassCanon_Boosted) ? 2 : 4));
+                    charState.Anastrophe_NewMPValue = (charState.Anastrophe_NewMPValue + charState.Anastrophe_NewMPValue / (player.saExtended.Contains(TranceSeekSupportAbility.GlassCanon_Boosted) ? 2 : 4));
+                }
+
+                FF9Play_UpdateFromOverload(player);
             }
 
             ValidateBoostedSupportAbilities(player);

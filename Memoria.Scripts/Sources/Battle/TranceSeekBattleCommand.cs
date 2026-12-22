@@ -51,6 +51,7 @@ namespace Memoria.Scripts.TranceSeek
         public const BattleCommandId Metronome = (BattleCommandId)1053;
         public const BattleCommandId Metronome2 = (BattleCommandId)1054;
         public const BattleCommandId Throw = (BattleCommandId)1055;
+        public const BattleCommandId Transcendent = (BattleCommandId)1056;
         public const BattleCommandId Monster = (BattleCommandId)1111;
         public const BattleCommandId AttackInfused0 = (BattleCommandId)2000;
         public const BattleCommandId AttackInfused1 = (BattleCommandId)2001;

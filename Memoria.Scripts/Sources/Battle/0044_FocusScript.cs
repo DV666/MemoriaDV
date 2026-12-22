@@ -37,9 +37,9 @@ namespace Memoria.Scripts.TranceSeek
                         _v.Target.MpDamage = mpDamage;
                     }
                 }
-                else if (_v.Command.Id == (BattleCommandId)1056) // Transcendent
+                else if (_v.Command.Id == TranceSeekBattleCommand.Transcendent) // Transcendent
                 {
-                    _v.Target.Flags |= CalcFlag.MpDamageOrHeal;
+                    _v.Caster.Flags |= CalcFlag.MpDamageOrHeal;
 
                     uint factor = 4;
                     if (_v.Caster.HasSupportAbilityByIndex(TranceSeekSupportAbility.Overload_Boosted)) // SA Overload+
@@ -59,7 +59,7 @@ namespace Memoria.Scripts.TranceSeek
                     {
                         if (RemainingTrance <= 0)
                         {
-                            _v.Caster.MpDamage = (int)(MPFactor * _v.Caster.Trance / TranceFactor);
+                            _v.Caster.MpDamage = (int)((MPFactor * _v.Caster.Trance) / TranceFactor);
                             _v.Caster.Trance = 0;
                         }
                         else
