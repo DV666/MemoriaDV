@@ -1,4 +1,5 @@
 using System;
+using Memoria.Data;
 using UnityEngine;
 
 namespace Memoria.Scripts.TranceSeek
@@ -37,6 +38,8 @@ namespace Memoria.Scripts.TranceSeek
                     TranceSeekAPI.RaiseTrouble(_v);
                     TranceSeekAPI.TryAlterMagicStatuses(_v);
                 }
+                if (_v.Command.HitRate == 111)
+                    _v.Target.RemoveStatus(BattleStatusConst.AnyPositive);
             }
         }
     }

@@ -4,7 +4,6 @@ using Memoria.Data;
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Threading;
 using UnityEngine;
 using static Memoria.Scripts.TranceSeek.TranceSeekBattleDictionary;
 using static Memoria.Scripts.TranceSeek.TranceSeekCharacterMechanic;
