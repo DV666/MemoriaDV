@@ -53,10 +53,14 @@ namespace Memoria.Scripts.TranceSeek
                         _v.Target.State().CasterScanga = _v.Caster.Data;
                         _v.Target.AddDelayedModifier(ShowScan, null);
                     }
+                    TranceSeekBestiaryDB.UpdateMonsterStatus(FF9StateSystem.Battle.battleMapIndex, _v.Target.Data.typeNo, TranceSeekBestiaryDB.StatusScannedPlus);
                 }
                 else
                 {
-                    _v.Target.Libra(BattleHUD.LibraInformation.Default | BattleHUD.LibraInformation.ItemSteal);
+                    if (_v.Target.IsUnderStatus(BattleStatus.EasyKill))
+                        _v.Target.Libra(BattleHUD.LibraInformation.Name | BattleHUD.LibraInformation.Level | BattleHUD.LibraInformation.Category | BattleHUD.LibraInformation.ItemSteal);
+                    else
+                        _v.Target.Libra(BattleHUD.LibraInformation.Default | BattleHUD.LibraInformation.ItemSteal);
                     TranceSeekBestiaryDB.UpdateMonsterStatus(FF9StateSystem.Battle.battleMapIndex, _v.Target.Data.typeNo, TranceSeekBestiaryDB.StatusScanned);
                 }
             }
